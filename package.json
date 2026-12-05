@@ -1,0 +1,14 @@
+{
+  "name": "@eyeoverthink/pico-spatial-gate",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "PICO Spatial Gate: Android/Kotlin Spatial XR safety-geofence & OPEG/1 gaze-action verifier with WebCrypto Ed25519 SVA-ER/1 receipts for the Build with AI - PICO Space Program.",
+  "license": "Apache-2.0",
+  "main": "./src/spatial-gate.js",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

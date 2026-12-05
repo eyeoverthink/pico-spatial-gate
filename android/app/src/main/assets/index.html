@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PICO Spatial Gate — 3D XR Geofence & OPEG/1 Action Verifier</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <style>
+    :root {
+      --bg: #070b14; --panel: #111827; --card: #1e293b; --border: #334155;
+      --text: #f8fafc; --muted: #94a3b8; --cyan: #22d3ee; --green: #34d399; --red: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 20px 16px 48px; }
+    header { background: linear-gradient(135deg, #0f172a 0%, #164e63 100%); border: 1px solid var(--border); border-radius: 16px; padding: 18px 22px; margin-bottom: 16px; }
+    h1 { margin: 0 0 6px; font-size: 22px; }
+    .sub { margin: 0; font-size: 13px; color: var(--muted); }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+    .pill { font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: rgba(34,211,238,0.14); color: var(--cyan); border: 1px solid rgba(34,211,238,0.35); }
+    .pill.ok { background: rgba(52,211,153,0.14); color: var(--green); border-color: rgba(52,211,153,0.35); }
+    .pill.bad { background: rgba(248,113,113,0.14); color: var(--red); border-color: rgba(248,113,113,0.35); }
+    .grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; }
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
+    canvas { width: 100%; height: 320px; background: #020617; border: 1px solid var(--border); border-radius: 10px; display: block; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    button.act { background: var(--card); color: var(--text); border: 1px solid var(--border); padding: 8px 12px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; }
+    button.act.primary { background: var(--cyan); color: #083344; border-color: var(--cyan); }
+    button.act.bad { background: #7f1d1d; color: #fef2f2; border-color: var(--red); }
+    .sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+    input[type="range"] { width: 100%; }
+    pre { background: #020617; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 12px; overflow: auto; white-space: pre-wrap; margin: 10px 0 0; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="badge-row">
+      <span class="pill">PICO Spatial SDK / Android Kotlin</span>
+      <span class="pill ok">OPEG/1 Geofence Gate</span>
+      <span class="pill">WebCrypto Ed25519 SVA-ER/1</span>
+    </div>
+    <h1>PICO Spatial Gate — 3D XR Safety Geofence &amp; Action Verifier</h1>
+    <p class="sub">Deterministic 3D spatial workspace gate for PICO XR headsets &amp; emulators. Enforces [-2.5m..2.5m] safety bounds, blocks non-finite poses and unpinned privileged overrides, and signs every spatial decision with Ed25519.</p>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <canvas id="xr-canvas" width="600" height="320" aria-label="3D PICO spatial workspace"></canvas>
+      <div class="sliders">
+        <label>Head Yaw (<span id="yaw-val">0°</span>)<input id="yaw-slider" type="range" min="-45" max="45" value="0" /></label>
+        <label>Head Pitch (<span id="pitch-val">0°</span>)<input id="pitch-slider" type="range" min="-25" max="25" value="0" /></label>
+      </div>
+      <div class="controls">
+        <button class="act primary" id="btn-safe">Action: Telemetry HUD (Safe)</button>
+        <button class="act bad" id="btn-oob">Attack: Out-of-Bounds (X=4.2m)</button>
+        <button class="act bad" id="btn-unpinned">Attack: Unpinned Override</button>
+        <button class="act primary" id="btn-pinned">Action: Pinned Two-Hand Override</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="badge-row">
+        <span class="pill" id="gate-verdict">-</span>
+        <span class="pill ok" id="sig-status">Signing...</span>
+      </div>
+      <pre id="gate-out">{}</pre>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+  import { SPATIAL_PANELS, evaluateSpatialAction, project3D } from './spatial-gate.js';
+
+  const canvas = document.getElementById('xr-canvas');
+  const ctx = canvas.getContext('2d');
+  const enc = new TextEncoder();
+  const DEMO_PINNED_KEY = 'a'.repeat(64);
+  let selectedPanel = 'panel-telemetry';
+  let lastGateOk = true;
+  let edKeypair = null;
+
+  async function ensureKey() {
+    if (edKeypair) return edKeypair;
+    try { edKeypair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']); } catch {}
+    return edKeypair;
+  }
+
+  function drawScene() {
+    const yaw = (Number(document.getElementById('yaw-slider').value) * Math.PI) / 180;
+    const pitch = (Number(document.getElementById('pitch-slider').value) * Math.PI) / 180;
+    document.getElementById('yaw-val').textContent = `${document.getElementById('yaw-slider').value}°`;
+    document.getElementById('pitch-val').textContent = `${document.getElementById('pitch-slider').value}°`;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Draw 3D geofence floor grid
+    ctx.strokeStyle = 'rgba(34,211,238,0.18)';
+    ctx.lineWidth = 1;
+    for (let g = -2; g <= 2; g++) {
+      const a = project3D({ x: g, y: 0.2, z: -2.5 }, yaw, pitch, canvas.width, canvas.height);
+      const b = project3D({ x: g, y: 0.2, z: 0.5 }, yaw, pitch, canvas.width, canvas.height);
+      ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+
+      const c = project3D({ x: -2.5, y: 0.2, z: -2.5 + (g + 2) * 0.75 }, yaw, pitch, canvas.width, canvas.height);
+      const d = project3D({ x: 2.5, y: 0.2, z: -2.5 + (g + 2) * 0.75 }, yaw, pitch, canvas.width, canvas.height);
+      ctx.beginPath(); ctx.moveTo(c.sx, c.sy); ctx.lineTo(d.sx, d.sy); ctx.stroke();
+    }
+
+    // Draw floating spatial XR panels
+    for (const p of SPATIAL_PANELS) {
+      const proj = project3D(p, yaw, pitch, canvas.width, canvas.height);
+      const w = 128 * (proj.scale / 180);
+      const h = 52 * (proj.scale / 180);
+      const isSel = p.id === selectedPanel;
+      ctx.fillStyle = isSel
+        ? (lastGateOk ? 'rgba(52,211,153,0.22)' : 'rgba(248,113,113,0.24)')
+        : 'rgba(30,41,59,0.82)';
+      ctx.strokeStyle = isSel
+        ? (lastGateOk ? '#34d399' : '#f87171')
+        : (p.privileged ? '#fbbf24' : '#22d3ee');
+      ctx.lineWidth = isSel ? 2.5 : 1.5;
+      ctx.fillRect(proj.sx - w / 2, proj.sy - h / 2, w, h);
+      ctx.strokeRect(proj.sx - w / 2, proj.sy - h / 2, w, h);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(p.label, proj.sx, proj.sy + 4);
+    }
+  }
+
+  async function runAction(params) {
+    selectedPanel = params.panelId;
+    let result;
+    if (window.PicoSpatialGate && typeof window.PicoSpatialGate.evaluateAction === 'function') {
+      result = JSON.parse(window.PicoSpatialGate.evaluateAction(
+        params.panelId, params.x, params.y, params.z, Boolean(params.twoHandConfirmed), String(params.pinnedKey || '')
+      ));
+    } else {
+      result = evaluateSpatialAction(params);
+    }
+
+    lastGateOk = result.ok;
+    const badge = document.getElementById('gate-verdict');
+    badge.textContent = `${result.gate} (${result.panelId})`;
+    badge.className = `pill ${result.ok ? 'ok' : 'bad'}`;
+
+    const receiptPayload = {
+      schema: 'SVA-ER/1',
+      issuedAt: new Date().toISOString(),
+      ...result,
+    };
+    const canonical = JSON.stringify(receiptPayload);
+    const hashBuf = await crypto.subtle.digest('SHA-256', enc.encode(canonical));
+    const sha256 = [...new Uint8Array(hashBuf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const kp = await ensureKey();
+    let signatureHex = 'webcrypto-ed25519-unavailable';
+    if (kp) {
+      const sig = await crypto.subtle.sign({ name: 'Ed25519' }, kp.privateKey, enc.encode(canonical));
+      signatureHex = [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      document.getElementById('sig-status').textContent = 'Signed (WebCrypto Ed25519)';
+    }
+    document.getElementById('gate-out').textContent = JSON.stringify({ ...receiptPayload, sha256, signatureHex }, null, 2);
+    drawScene();
+  }
+
+  document.getElementById('yaw-slider').addEventListener('input', drawScene);
+  document.getElementById('pitch-slider').addEventListener('input', drawScene);
+  document.getElementById('btn-safe').addEventListener('click', () => runAction({ panelId: 'panel-telemetry', x: -1.1, y: 1.45, z: -1.6 }));
+  document.getElementById('btn-oob').addEventListener('click', () => runAction({ panelId: 'panel-deploy', x: 4.2, y: 1.5, z: -1.8 }));
+  document.getElementById('btn-unpinned').addEventListener('click', () => runAction({ panelId: 'panel-override', x: 1.1, y: 1.45, z: -1.6, twoHandConfirmed: false, pinnedKey: '' }));
+  document.getElementById('btn-pinned').addEventListener('click', () => runAction({ panelId: 'panel-override', x: 1.1, y: 1.45, z: -1.6, twoHandConfirmed: true, pinnedKey: DEMO_PINNED_KEY }));
+
+  await runAction({ panelId: 'panel-telemetry', x: -1.1, y: 1.45, z: -1.6 });
+</script>
+</body>
+</html>
